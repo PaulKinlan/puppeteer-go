@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const puppeteer = require('puppeteer');
-const { go } = require('../index.js');
+const { go, DEFAULT_LAUNCH_ARGS } = require('../index.js');
 
 /**
  * Create a mock browser/page pair and record lifecycle calls for assertions.
@@ -15,6 +15,12 @@ function createMockBrowser(overrides = {}) {
         return overrides.onGoto(url, gotoOptions);
       }
       return null;
+    },
+    async close() {
+      calls.push({ step: 'page.close' });
+      if (overrides.onPageClose) {
+        return overrides.onPageClose();
+      }
     },
   };
 
@@ -32,12 +38,18 @@ function createMockBrowser(overrides = {}) {
         return overrides.onClose();
       }
     },
+    async disconnect() {
+      calls.push({ step: 'disconnect' });
+      if (overrides.onDisconnect) {
+        return overrides.onDisconnect();
+      }
+    },
   };
 
   return { browser, page, calls };
 }
 
-test('go launches browser, navigates with networkidle2, runs async callback, closes browser, and returns data', async (t) => {
+test('go launches browser with safe default args, navigates with networkidle2, runs async callback, closes browser, and returns data', async (t) => {
   const { browser, page, calls } = createMockBrowser();
   const launchMock = t.mock.method(puppeteer, 'launch', async (opts) => {
     calls.push({ step: 'launch', opts });
@@ -54,7 +66,7 @@ test('go launches browser, navigates with networkidle2, runs async callback, clo
   assert.deepEqual(result, { title: 'Example Domain' });
   assert.equal(launchMock.mock.callCount(), 1);
   assert.deepEqual(calls, [
-    { step: 'launch', opts: undefined },
+    { step: 'launch', opts: { args: DEFAULT_LAUNCH_ARGS } },
     { step: 'newPage' },
     { step: 'goto', url: 'https://example.com', gotoOptions: { waitUntil: 'networkidle2' } },
     { step: 'callback' },
@@ -70,22 +82,211 @@ test('go supports synchronous callbacks', async (t) => {
   assert.equal(result, 42);
 });
 
-test('go forwards launch options without mutation and normalizes null options to undefined', async (t) => {
+test('go merges safe launch args without mutating caller options, deduplicates, and supports defaultArgs opt-out', async (t) => {
   const receivedOptions = [];
   t.mock.method(puppeteer, 'launch', async (opts) => {
     receivedOptions.push(opts);
     return createMockBrowser().browser;
   });
 
-  const userOptions = { headless: false, args: ['--no-sandbox'] };
+  const userOptions = {
+    headless: false,
+    args: ['--no-sandbox', '--mute-audio', '--no-sandbox', '--password-store=gnome-libsecret'],
+  };
   const snapshot = structuredClone(userOptions);
 
   await go('https://example.com', async () => 'a', userOptions);
   await go('https://example.com', async () => 'b', null);
+  await go('https://example.com', async () => 'c', { defaultArgs: false });
+  await go('https://example.com', async () => 'd', {
+    defaultArgs: false,
+    headless: true,
+    args: ['--no-sandbox'],
+  });
 
   assert.deepEqual(userOptions, snapshot);
-  assert.equal(receivedOptions[0], userOptions);
-  assert.equal(receivedOptions[1], undefined);
+  assert.deepEqual(receivedOptions[0], {
+    headless: false,
+    args: [
+      '--no-sandbox',
+      '--mute-audio',
+      '--password-store=gnome-libsecret',
+      '--use-mock-keychain',
+    ],
+  });
+  assert.deepEqual(receivedOptions[1], { args: DEFAULT_LAUNCH_ARGS });
+  assert.equal(receivedOptions[2], undefined);
+  assert.deepEqual(receivedOptions[3], {
+    headless: true,
+    args: ['--no-sandbox'],
+  });
+});
+
+test('go forwards waitUntil to page.goto and strips it from launch and connect options', async (t) => {
+  const launchOpts = [];
+  const connectOpts = [];
+  const launchMock = createMockBrowser();
+  const connectMock = createMockBrowser();
+
+  t.mock.method(puppeteer, 'launch', async (opts) => {
+    launchOpts.push(opts);
+    return launchMock.browser;
+  });
+  t.mock.method(puppeteer, 'connect', async (opts) => {
+    connectOpts.push(opts);
+    return connectMock.browser;
+  });
+
+  await go('https://example.com/a', async () => 'ok', { waitUntil: 'load' });
+  await go('https://example.com/b', async () => 'ok', {
+    browserURL: 'http://127.0.0.1:9222',
+    waitUntil: ['domcontentloaded', 'networkidle0'],
+  });
+
+  assert.equal('waitUntil' in launchOpts[0], false);
+  assert.equal('waitUntil' in connectOpts[0], false);
+  assert.deepEqual(
+    launchMock.calls.find((c) => c.step === 'goto').gotoOptions,
+    { waitUntil: 'load' }
+  );
+  assert.deepEqual(
+    connectMock.calls.find((c) => c.step === 'goto').gotoOptions,
+    { waitUntil: ['domcontentloaded', 'networkidle0'] }
+  );
+});
+
+test('go attaches via browserWSEndpoint or browserURL, closes only created page, and disconnects without closing browser', async (t) => {
+  const wsMock = createMockBrowser();
+  const urlMock = createMockBrowser();
+  const connectCalls = [];
+
+  const launchMock = t.mock.method(puppeteer, 'launch', async () => {
+    throw new Error('launch must not be called when attaching');
+  });
+  let idx = 0;
+  t.mock.method(puppeteer, 'connect', async (opts) => {
+    connectCalls.push(opts);
+    return idx++ === 0 ? wsMock.browser : urlMock.browser;
+  });
+
+  const wsResult = await go(
+    'https://example.com/ws',
+    async (page, browser) => {
+      assert.equal(page, wsMock.page);
+      assert.equal(browser, wsMock.browser);
+      return 'ws-ok';
+    },
+    {
+      browserWSEndpoint: 'ws://127.0.0.1:9222/devtools/browser/123',
+      defaultViewport: null,
+    }
+  );
+
+  const urlResult = await go(
+    'https://example.com/http',
+    async () => 'url-ok',
+    {
+      browserURL: 'http://127.0.0.1:9222',
+      slowMo: 10,
+    }
+  );
+
+  assert.equal(launchMock.mock.callCount(), 0);
+  assert.equal(wsResult, 'ws-ok');
+  assert.equal(urlResult, 'url-ok');
+  assert.deepEqual(connectCalls, [
+    {
+      browserWSEndpoint: 'ws://127.0.0.1:9222/devtools/browser/123',
+      defaultViewport: null,
+    },
+    {
+      browserURL: 'http://127.0.0.1:9222',
+      slowMo: 10,
+    },
+  ]);
+  assert.deepEqual(wsMock.calls, [
+    { step: 'newPage' },
+    { step: 'goto', url: 'https://example.com/ws', gotoOptions: { waitUntil: 'networkidle2' } },
+    { step: 'page.close' },
+    { step: 'disconnect' },
+  ]);
+  assert.deepEqual(urlMock.calls, [
+    { step: 'newPage' },
+    { step: 'goto', url: 'https://example.com/http', gotoOptions: { waitUntil: 'networkidle2' } },
+    { step: 'page.close' },
+    { step: 'disconnect' },
+  ]);
+});
+
+test('go attached cleanup closes page and disconnects on errors without calling browser.close', async (t) => {
+  const navErr = new Error('nav failed');
+  const pageCloseErr = new Error('page close failed');
+  const disconnectErr = new Error('disconnect failed');
+
+  const navFail = createMockBrowser({
+    onGoto: async () => {
+      throw navErr;
+    },
+    onPageClose: async () => {
+      throw pageCloseErr;
+    },
+  });
+  const pageCloseFailOnly = createMockBrowser({
+    onPageClose: async () => {
+      throw pageCloseErr;
+    },
+  });
+  const disconnectFailOnly = createMockBrowser({
+    onDisconnect: async () => {
+      throw disconnectErr;
+    },
+  });
+
+  const mocks = [navFail.browser, pageCloseFailOnly.browser, disconnectFailOnly.browser];
+  let idx = 0;
+  t.mock.method(puppeteer, 'connect', async () => mocks[idx++]);
+
+  await assert.rejects(
+    () =>
+      go('https://example.com', async () => 'never', {
+        browserURL: 'http://127.0.0.1:9222',
+      }),
+    (err) => err === navErr
+  );
+  assert.deepEqual(navFail.calls.map((c) => c.step), [
+    'newPage',
+    'goto',
+    'page.close',
+    'disconnect',
+  ]);
+
+  await assert.rejects(
+    () =>
+      go('https://example.com', async () => 'ok', {
+        browserURL: 'http://127.0.0.1:9222',
+      }),
+    (err) => err === pageCloseErr
+  );
+  assert.deepEqual(pageCloseFailOnly.calls.map((c) => c.step), [
+    'newPage',
+    'goto',
+    'page.close',
+    'disconnect',
+  ]);
+
+  await assert.rejects(
+    () =>
+      go('https://example.com', async () => 'ok', {
+        browserURL: 'http://127.0.0.1:9222',
+      }),
+    (err) => err === disconnectErr
+  );
+  assert.deepEqual(disconnectFailOnly.calls.map((c) => c.step), [
+    'newPage',
+    'goto',
+    'page.close',
+    'disconnect',
+  ]);
 });
 
 test('go closes browser when browser.newPage rejects', async (t) => {
@@ -222,9 +423,12 @@ test('go propagates puppeteer.launch failures', async (t) => {
   );
 });
 
-test('go rejects with TypeError on invalid arguments without launching puppeteer', async (t) => {
+test('go rejects with TypeError on invalid arguments and options without launching or connecting', async (t) => {
   const launchMock = t.mock.method(puppeteer, 'launch', async () => {
     throw new Error('launch must not be called');
+  });
+  const connectMock = t.mock.method(puppeteer, 'connect', async () => {
+    throw new Error('connect must not be called');
   });
 
   const invalidCalls = [
@@ -240,6 +444,21 @@ test('go rejects with TypeError on invalid arguments without launching puppeteer
     () => go('https://example.com', () => {}, 'invalid-options'),
     () => go('https://example.com', () => {}, 42),
     () => go('https://example.com', () => {}, ['bad']),
+    () => go('https://example.com', () => {}, { waitUntil: 'networkidle1' }),
+    () => go('https://example.com', () => {}, { waitUntil: [] }),
+    () => go('https://example.com', () => {}, { waitUntil: ['load', 'bogus'] }),
+    () => go('https://example.com', () => {}, { waitUntil: 123 }),
+    () => go('https://example.com', () => {}, { args: '--no-sandbox' }),
+    () => go('https://example.com', () => {}, { args: [123] }),
+    () => go('https://example.com', () => {}, { defaultArgs: 'no' }),
+    () => go('https://example.com', () => {}, {
+      browserWSEndpoint: 'ws://127.0.0.1:9222/devtools/browser/1',
+      browserURL: 'http://127.0.0.1:9222',
+    }),
+    () => go('https://example.com', () => {}, { browserWSEndpoint: 'http://127.0.0.1:9222' }),
+    () => go('https://example.com', () => {}, { browserWSEndpoint: '' }),
+    () => go('https://example.com', () => {}, { browserURL: 'ws://127.0.0.1:9222' }),
+    () => go('https://example.com', () => {}, { browserURL: 'not-a-url' }),
   ];
 
   for (const invoke of invalidCalls) {
@@ -247,6 +466,7 @@ test('go rejects with TypeError on invalid arguments without launching puppeteer
   }
 
   assert.equal(launchMock.mock.callCount(), 0);
+  assert.equal(connectMock.mock.callCount(), 0);
 });
 
 test('go handles callback closing the browser itself when close is idempotent', async (t) => {
