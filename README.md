@@ -22,14 +22,24 @@ Usage
 /*
  page - the Page instance returned from puppeteer
  browser - the Browser instance returned from puppeteer
- options - optional LaunchOptions passed to puppeteer.launch(options)
+ options - optional LaunchOptions / ConnectOptions plus:
+   - browserWSEndpoint: ws:// or wss:// DevTools endpoint to attach to
+   - browserURL: http:// or https:// DevTools endpoint to attach to
+   - waitUntil: Puppeteer waitUntil value (default: 'networkidle2')
+   - defaultArgs: set false to opt out of default launch flags
 */
 const callback = async (page, browser) => { ... };
 
 const result = await go(url, callback, options);
 ```
 
-`go` returns a Promise resolving to the value returned by `callback`, and automatically closes the browser even if navigation or `callback` fails.
+`go` returns a Promise resolving to the value returned by `callback`. When launching a new browser, it merges `--mute-audio`, `--use-mock-keychain`, and `--password-store=basic` into `args` by default (opt out with `defaultArgs: false`) and closes the browser when done. When attaching via `browserWSEndpoint` or `browserURL`, it opens a new page, closes only that page, and calls `browser.disconnect()` without closing your running browser.
+
+### Options
+
+- `waitUntil`: `'load' | 'domcontentloaded' | 'networkidle0' | 'networkidle2'` or an array of those events (default `'networkidle2'`). Forwarded to `page.goto()` and not passed to `puppeteer.launch()`/`puppeteer.connect()`.
+- `browserWSEndpoint` / `browserURL`: Attach to an existing Chrome instance via `puppeteer.connect()` (mutually exclusive).
+- `defaultArgs`: Defaults to `true` on launch; set to `false` to skip merging `--mute-audio`, `--use-mock-keychain`, and `--password-store=basic`.
 
 Requirements
 ------------
