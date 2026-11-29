@@ -22,14 +22,20 @@ Usage
 /*
  page - the Page instance returned from puppeteer
  browser - the Browser instance returned from puppeteer
-
+ options - optional LaunchOptions passed to puppeteer.launch(options)
 */
-const callback = (page, browser) { ... };
+const callback = async (page, browser) => { ... };
 
-go(url, callback)
-
-
+const result = await go(url, callback, options);
 ```
+
+`go` returns a Promise resolving to the value returned by `callback`, and automatically closes the browser even if navigation or `callback` fails.
+
+Requirements
+------------
+
+- Node.js `>=18` (required by Puppeteer `^24.12.0`)
+
 Why does this exist?
 --------------------
 
