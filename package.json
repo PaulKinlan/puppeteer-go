@@ -3,18 +3,27 @@
   "version": "1.0.4",
   "description": "Puppeteer Convenience library - great for scripting",
   "main": "index.js",
+  "files": [
+    "index.js",
+    "examples/"
+  ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/index.test.js",
+    "check": "node --check index.js test/index.test.js examples/title.js examples/screenshot-elements.js"
   },
   "keywords": [
     "puppeteer"
   ],
   "author": "Paul Kinlan",
   "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18"
+  },
   "dependencies": {
-    "puppeteer": "^8.0.0"
+    "puppeteer": "^24.12.0"
   },
   "repository": {
-    "url": "https://github.com/PaulKinlan/puppeteer-go"
+    "type": "git",
+    "url": "https://github.com/PaulKinlan/puppeteer-go.git"
   }
 }
