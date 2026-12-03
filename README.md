@@ -41,6 +41,21 @@ const result = await go(url, callback, options);
 - `browserWSEndpoint` / `browserURL`: Attach to an existing Chrome instance via `puppeteer.connect()` (mutually exclusive).
 - `defaultArgs`: Defaults to `true` on launch; set to `false` to skip merging `--mute-audio`, `--use-mock-keychain`, and `--password-store=basic`.
 
+### Connect to a hosted browser
+
+`browserWSEndpoint` can also be a hosted browser-level `wss://` URL. Keep the full path and query string unchanged, and read the credential-bearing URL from the environment rather than committing it:
+
+```JavaScript
+const {go} = require('puppeteer-go');
+
+const title = await go('https://example.com', async (page) => page.title(), {
+  browserWSEndpoint: process.env.BROWSER_WS_ENDPOINT,
+  waitUntil: 'domcontentloaded'
+});
+```
+
+The [Cloudbrowser connection guide](https://cloudbrowser.tv/docs/connections) shows how to obtain this kind of endpoint from a hosted Chrome instance. `puppeteer-go` closes the page it created and disconnects, leaving the hosted browser running.
+
 Requirements
 ------------
 
